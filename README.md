@@ -1,13 +1,14 @@
 # 微信年度报告生成器  
 *WeChat Annual Report Generator @JTST*
 
+<div align="center">
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
 ![visitors](https://visitor-badge.laobi.icu/badge?page_id=Jintian-JTST/WeChat-Annual-Report-Generation)
 [![GitHub Repo stars](https://img.shields.io/github/stars/Jintian-JTST/WeChat-Annual-Report-Generation?style=social)](https://github.com/Jintian-JTST/WeChat-Annual-Report-Generation/stargazers)
 [![GitHub Code License](https://img.shields.io/github/license/Jintian-JTST/WeChat-Annual-Report-Generation)](LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/Jintian-JTST/WeChat-Annual-Report-Generation)](https://github.com/Jintian-JTST/WeChat-Annual-Report-Generation/commits/main)
-[![GitHub pull request](https://img.shields.io/badge/PRs-welcome-blue)](https://github.com/Jintian-JTST/WeChat-Annual-Report-Generation)
+<\div>
 
 
 > 把一整年的微信聊天记录，变成一份可滚动、可分享的年度报告。
