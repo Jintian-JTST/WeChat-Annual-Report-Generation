@@ -1,6 +1,9 @@
 # 微信年度报告生成器  
 *WeChat Annual Report Generator @JTST*
 
+![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python&logoColor=white)
+
+
 > 把一整年的微信聊天记录，变成一份可滚动、可分享的年度报告。
 
 ---
