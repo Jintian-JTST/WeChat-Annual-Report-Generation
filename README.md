@@ -1,7 +1,8 @@
 
 <div align="center">
-  
-# 微信年度报告生成器  
+
+  ![logo](./358a14c5bcde634558d6a7f58b656744.png)
+
 *WeChat Annual Report Generator @JTST*
   
 ![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python&logoColor=white)
