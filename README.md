@@ -32,13 +32,10 @@
 ---
 
 <div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Jintian-JTST/WeChat-Annual-Report-Generation&type=Date&theme=dark"/>
-  <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Jintian-JTST/WeChat-Annual-Report-Generation&type=Date"/>
-  <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=jingyaogong/minimind&type=Date"/>
-</picture>
-
+  <img
+    alt="Star History Chart"
+    src="https://api.star-history.com/svg?repos=Jintian-JTST/WeChat-Annual-Report-Generation&type=Date&theme=dark"
+  />
 </div>
 
 ## ✨ 项目亮点
