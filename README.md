@@ -15,7 +15,7 @@
 </div>
 
 
-> 把一整年的微信聊天记录，变成一份可滚动、可分享的年度报告。
+> 把一整年的微信聊天记录，变成一份单文件、可分享的年度报告。
 
 ---
 
@@ -38,155 +38,66 @@
   />
 </div>
 
-## ✨ 项目亮点
+## ✨ 报告里有什么
 
-- 📊 **支持单聊 & 群聊**
-  - 消息量、字符量、收发对比
-  - 群聊 Top 发言人排行
-- 🔥 **多维可视化**
-  - 全年活跃热力图（GitHub-style）
-  - 24 小时作息分布
-  - 关键词词云（中文分词）
-- 🎞️ **沉浸式年度报告**
-  - 深色主题
-  - 全屏滚动（类似 Apple / Spotify Wrapped）
-  - 输出为单个 `HTML` 文件，直接打开即可
-- 🧠 **分析 & 渲染解耦**
-  - 数据分析与页面生成分离，便于二次开发
+- **先看你自己**：发出的消息、字数、说话天数单独统计，群里别人发的不会把数字撑大
+- **节奏**：逐日热力图、星期 × 小时分布、逐月走势、和去年同期相比
+- **人**：聊天天数、连续天数、谁先开场、双方回复时间、新认识的人、聊得少了的人
+- **群**：你实际在说话的群、发言占比和排名
+- **词**：相对其他年份特别爱说的词、口头禅、表情、和每个人的专属词
+- **多年对比**：`--year 2022-2026`
+- **可分享版本**：`--anonymize` 隐去名字和聊天用词
 
----
-
-## 🚀 快速开始（已拥有 CSV 聊天记录）
-
-在开始之前，你需要导出涵盖今年（或者所有）历史微信聊天记录，并且按照格式另存为`messages.csv`。如果你不知道怎么做这一步，可以参考后文的《如何导出微信聊天记录》部分。
-如果你已经有 `messages.csv`，请先将其放入项目根目录，确保文件名正确、按照 UTF-8 编码保存。然后在powershell运行：
+## 🚀 使用
 
 ```bash
 pip install -r requirements.txt
-python wechat_analysis.py
+python wechat_analysis.py messages.db --year 2026
 ```
 
-生成结果：
+报告写到 `reports/2026.html`，浏览器直接打开，不需要联网。
 
-* `Final_Report.html` —— 微信年度报告（直接打开）
-* `report_data.json` —— 中间统计数据（可复用）
+```bash
+# 一次生成多份
+python wechat_analysis.py messages.db --year 2025 2026 2022-2026
+# 经常跨时区：按作息自动判断每段时间用哪个
+python wechat_analysis.py messages.db --year 2026 --tz Asia/Shanghai Europe/London
+# 先用虚构数据试一下
+python tools/make_demo.py demo.db
+python wechat_analysis.py demo.db --year 2026
+```
 
-注意，词云生成可能需要几分钟时间。参考本人 416,849 行聊天记录，生成时间约 6 分钟。
+## 📥 输入格式
 
+本项目只做分析，**不包含聊天记录导出或解密工具**。支持两种输入：
 
+**SQLite**（适用于微信 4.x 等任意导出方式），表结构：
 
----
+```sql
+messages(chat_id TEXT, chat TEXT, ts INTEGER, sender TEXT, type INTEGER, text TEXT)
+```
 
-## 📥 如何导出微信聊天记录
+| 列 | 含义 |
+|---|---|
+| `chat_id` | 会话 ID，群聊以 `@chatroom` 结尾 |
+| `chat` | 显示名 |
+| `ts` | Unix 时间戳（秒） |
+| `sender` | 本人固定为 `我` |
+| `type` | 微信消息类型：1 文本、3 图片、34 语音、43 视频、47 表情、49 链接/引用/文件、50 通话 |
+| `text` | 内容 |
 
-> 这一步每年都需要**复用流程**。
+**CSV**（旧版 3.x 导出格式）：列 `TalkerId, Type, IsSender, CreateTime, StrContent, NickName, Sender`。
 
-### 1️⃣ 准备微信电脑版
-
-* **必须使用 3.x 版本微信**
-* ❌ 微信 4.x 版本无法导出数据库
-* ✅ 推荐版本：`3.9.12`
-
-
-
-### 2️⃣ 迁移聊天记录到电脑
-
-1. 登录 **电脑微信**
-2. 左下角 → 聊天 → 聊天记录迁移
-3. 将 **全部聊天记录** 迁移到电脑
-   （数据量大时可能需要数小时）
-
-
-### 3️⃣ 使用 MemoTrace 导出 CSV
-
-1. 打开 `MemoTrace.exe`
-2. 点击「获取信息」，等待分析完成
-3. 点击「设置微信路径」，确认路径正确
-4. 点击「解析数据」
-5. 解析完成后：
-
-   * 数据 → 导出聊天记录（全部）
-   * 选择 **CSV 格式**
-6. 将导出的 `messages.csv` 放入项目根目录
-
-> 说明：
->
-> * MemoTrace 原项目在 [此链接](https://github.com/shixiaogaoya/MemoTrace)，原作者为LC044
-> * 本仓库仅保留学习用途的历史版本备份，不提供任何技术支持。
-
----
-
-## ⚠️ 注意事项 & 常见问题
-
-* ⚠️ **CSV 文件需为 UTF-8 编码**
-* ⚠️ 大型聊天记录（>10 万行）：
-
-  * 首次分析可能需要数分钟
-* ⚠️ 项目默认依赖字段：
-
-  * `StrContent`（消息内容）
-  * `IsSender`（是否本人）
-  * `Date` / `Timestamp`
-* 🔒 所有数据处理均在本地完成，不会联网、不上传
-
----
-
-## 🛠️ 依赖环境
-
-* Python ≥ 3.9
-
-主要依赖：
+## 📂 结构
 
 ```text
-pandas
-matplotlib
-seaborn
-jieba
-wordcloud
-numpy
-pillow
+wechat_analysis.py   命令行入口
+load.py              读取、过滤系统消息、判断时区
+analyze.py           指标计算
+render.py            HTML 与内嵌 SVG 图表
+tools/make_demo.py   虚构数据
+tests/               python -m unittest discover tests
 ```
-
----
-
-## 📂 项目结构
-
-```text
-WeChat-Annual-Report-Generator
-├── .gitattributes
-├── .gitignore
-├── README.md
-├── requirements.txt
-│
-├── wechat_analysis.py     # 主入口（串联分析与渲染）
-├── step1_analyze.py       # 数据分析
-├── step2_render.py        # HTML 渲染
-│
-├── report_data.json       # 中间数据（自动生成）
-├── Final_Report.html      # 最终年度报告（自动生成）
-│
-├── messages.csv           # 微信聊天记录（用户提供）
-└── MemoTrace/             # 聊天记录解析工具（见下文）
-```
-
----
-
-## 🧠 程序流程说明
-
-本项目采用 **两阶段流水线设计**：
-
-```text
-wechat_analysis.py
-├─ step1_analyze.py   # 解析 CSV → 统计指标 → report_data.json
-└─ step2_render.py    # JSON → 可视化渲染 → Final_Report.html
-```
-
-这样做的好处：
-
-* 数据分析与视觉渲染解耦
-* 改样式 / 动画无需重新跑分析
-* 后续可扩展为 Web / API / 多年份对比
-
 
 ---
 
@@ -196,4 +107,3 @@ wechat_analysis.py
 请遵守当地法律法规，合理、合法使用。
 
 **Made for reflection, not surveillance.**
-
