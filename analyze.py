@@ -40,8 +40,8 @@ def tokenize(text):
     return out
 
 
-def distinctive(counts, others, top=30, min_count=5):
-    """对数几率比（带 Dirichlet 先验）：counts 相比 others 明显更常用的词。"""
+def distinctive(counts, others, top=30, min_count=5, lift=2):
+    """对数几率比（带 Dirichlet 先验）：counts 相比 others 明显更常用的词，使用率至少是 lift 倍。"""
     prior = counts + others
     n1, n2, n0 = counts.total(), others.total(), prior.total()
     if not n1 or not n2:
@@ -51,6 +51,8 @@ def distinctive(counts, others, top=30, min_count=5):
         if c < min_count:
             continue
         a, b, p = c, others.get(w, 0), prior[w]
+        if a / n1 < lift * b / n2:
+            continue
         delta = math.log((a + p) / (n1 + n0 - a - p)) - math.log((b + p) / (n2 + n0 - b - p))
         z = delta / math.sqrt(1 / (a + p) + 1 / (b + p))
         if z > 2:
@@ -64,6 +66,14 @@ def longest_streak(dates):
         return 0
     breaks = np.flatnonzero(np.diff(days) != 1)
     return int(np.diff(np.concatenate(([-1], breaks, [len(days) - 1]))).max())
+
+
+def chart_data(g):
+    """一组消息画热力图、作息曲线所需的数据。"""
+    return {
+        "daily": {k.date(): int(v) for k, v in g.groupby("date").size().items()},
+        "hourly": g["t"].dt.hour.value_counts().reindex(range(24), fill_value=0).tolist(),
+    }
 
 
 class Corpus:
@@ -89,6 +99,14 @@ class Corpus:
             c.update(set(toks))      # 一条消息里重复只算一次
         return c
 
+    def chat_words(self, g, limit=15000):
+        """一个会话里双方的用词。超大的群等距抽样，词云只看相对多少。"""
+        texts = g.loc[g["words_ok"], "text"]
+        c = Counter()
+        for x in texts.iloc[::max(1, math.ceil(len(texts) / limit))]:
+            c.update(set(tokenize(x)))
+        return c
+
     def slice(self, start, end):
         t = self.df["t"]
         return self.df[(t >= start) & (t < end)]
@@ -104,10 +122,12 @@ def overview(d):
         "chats": int(mine["cid"].nunique()),
         "recv_private": int((~d["me"] & ~d["group"]).sum()),
         "recv_group": int((~d["me"] & d["group"]).sum()),
+        "total": len(d),
+        "recv_chars": int(d["text"].str.len()[~d["me"] & d["words_ok"]].sum()),
     }
 
 
-def people(corpus, d, months, top=12, min_msgs=20):
+def people(corpus, d, months, top=10, min_msgs=20):
     rows = []
     for cid, g in d[~d["group"]].groupby("cid"):
         mine = int(g["me"].sum())
@@ -128,27 +148,47 @@ def people(corpus, d, months, top=12, min_msgs=20):
             "night": int((g["t"].dt.hour < 5).sum()),
             "monthly": monthly.tolist(),
         })
-    rows.sort(key=lambda r: (r["days"], r["total"]), reverse=True)
+    rows.sort(key=lambda r: r["total"], reverse=True)
     return rows[:top], rows
 
 
-def groups(corpus, d, months, top=10):
+def groups(corpus, d, top=10):
+    """按热度排的群，只留我说过至少 100 句的（数据少时放宽），避免潜水群上榜。"""
     g = d[d["group"]]
-    mine = g[g["me"]].groupby("cid").size().sort_values(ascending=False).head(top)
-    out = []
-    for cid, n in mine.items():
-        x = g[g["cid"] == cid]
-        speakers = x[x["sender"] != ""].groupby("sender").size().sort_values(ascending=False)
-        monthly = x.groupby(x["t"].dt.to_period("M")).size().reindex(months, fill_value=0)
-        out.append({
-            "name": corpus.names[cid], "mine": int(n), "total": len(x),
-            "rank": list(speakers.index).index("我") + 1, "speakers": len(speakers),
-            "monthly": monthly.tolist(),
-        })
-    return out
+    if g.empty:
+        return []
+    by = g.groupby("cid").agg(total=("ts", "size"), mine=("me", "sum")).sort_values("total", ascending=False)
+    active = by[by["mine"] >= 100]
+    active = (active if len(active) else by[by["mine"] > 0]).head(top)
+    return [{"cid": cid, "name": corpus.names[cid], "total": int(r.total), "mine": int(r.mine)}
+            for cid, r in active.iterrows()]
 
 
-def words(corpus, d, ranked):
+def add_profiles(corpus, d, rows):
+    """给每个会话补上详情卡需要的内容。"""
+    counts = []
+    for r in rows:
+        g = d[d["cid"] == r["cid"]]
+        chars = g["text"].str.len().where(g["words_ok"], 0)
+        r["my_chars"], r["their_chars"] = int(chars[g["me"]].sum()), int(chars[~g["me"]].sum())
+        r.update(chart_data(g))
+        if g["group"].iloc[0]:
+            speakers = g[g["sender"] != ""].groupby("sender").size().sort_values(ascending=False)
+            r["speakers"] = len(speakers)
+            r["rank"] = list(speakers.index).index("我") + 1
+            r["members"] = [(k, int(v)) for k, v in speakers.head(10).items()]
+        counts.append(corpus.chat_words(g))
+    everything = sum(counts, Counter())
+    for r, c in zip(rows, counts):
+        own = r["name"].lower()
+        special = [(w, n) for w, n in distinctive(c, everything - c, top=60, min_count=3) if w not in own]
+        if len(special) < 15:    # 话少的会话：用常用词补足
+            have = {w for w, _ in special}
+            special += [(w, n) for w, n in c.most_common(40) if w not in have]
+        r["words"] = dict(special[:50])
+
+
+def words(corpus, d):
     mine = d[d["me"] & d["words_ok"]]
     here = corpus.count_words(mine.index)
     rest = corpus.count_words(corpus.tokens.index.difference(mine.index))
@@ -158,22 +198,11 @@ def words(corpus, d, ranked):
     for x in mine["text"]:
         emoji.update(EMOJI.findall(x))
 
-    private = mine[~mine["group"]]
-    all_private = corpus.count_words(private.index)
-    per_person = []
-    for r in ranked[:8]:
-        inside = corpus.count_words(private.index[private["cid"] == r["cid"]])
-        found = distinctive(inside, all_private - inside, top=20, min_count=4)
-        own = r["name"].lower()   # 对方自己的名字不算
-        found = [(w, c) for w, c in found if w not in own][:10]
-        if found:
-            per_person.append({"name": r["name"], "words": found})
     return {
-        "top": here.most_common(30),
-        "distinctive": distinctive(here, rest) if rest else [],
+        "top": here.most_common(60),
+        "distinctive": distinctive(here, rest, top=60) if rest else [],
         "phrases": [(k, int(v)) for k, v in short.value_counts().head(15).items() if v >= 3],
         "emoji": emoji.most_common(12),
-        "per_person": per_person,
     }
 
 
@@ -198,10 +227,8 @@ def report(corpus, start, end):
         if p["me"].sum() >= 100:
             out["previous"] = overview(p)
 
-    out["daily"] = {k.date(): int(v) for k, v in mine.groupby("date").size().items()}
-    grid = np.zeros((7, 24), dtype=int)
-    np.add.at(grid, (mine["t"].dt.weekday, mine["t"].dt.hour), 1)
-    out["grid"] = grid.tolist()
+    out.update(chart_data(d))
+    out["mine"] = chart_data(mine)
     month = d["t"].dt.to_period("M")
     out["monthly"] = {
         key: month[mask].value_counts().reindex(months, fill_value=0).tolist()
@@ -215,11 +242,11 @@ def report(corpus, start, end):
     block = (own["t"].diff().dt.total_seconds() > 90 * 60).cumsum()
     began = own.groupby(block)["t"].transform("min")
     asleep = own["t"].diff(-1).dt.total_seconds() <= -4 * 3600
-    bed = own[asleep & (own["t"].dt.hour < 9) & (began <= own["date"] + pd.Timedelta(hours=2))]
+    bed = own[asleep & ~own["tz_unsure"] & (own["t"].dt.hour < 9) & (began <= own["date"] + pd.Timedelta(hours=2))]
     if len(bed):
         row = bed.loc[(bed["t"] - bed["date"]).idxmax()]
         latest = {"t": row["t"], "name": corpus.names[row["cid"]], "group": bool(row["group"])}
-    busiest = mine.groupby("date").size()
+    busiest = d.groupby("date").size()
     out["moments"] = {
         "busiest_day": busiest.idxmax(), "busiest_count": int(busiest.max()),
         "nights": int(night["date"].nunique()), "latest": latest,
@@ -228,15 +255,17 @@ def report(corpus, start, end):
     }
 
     top, ranked = people(corpus, d, months)
+    add_profiles(corpus, d, top)
     out["people"] = top
     out["night_friend"] = max(ranked, key=lambda r: r["night"], default=None)
-    out["groups"] = groups(corpus, d, months)
+    out["groups"] = groups(corpus, d)
+    add_profiles(corpus, d, out["groups"])
 
     out["new_friends"], out["faded"] = [], []
     if single and corpus.df["t"].min() < start:
         new = d[~d["group"] & (d["first_ts"] >= d["ts"].iloc[0])]
         new = new.groupby("cid").agg(total=("ts", "size"), mine=("me", "sum"), since=("t", "min"))
-        new = new[(new["total"] >= 50) & (new["mine"] >= 10)].sort_values("total", ascending=False).head(8)
+        new = new[(new["total"] >= 50) & (new["mine"] >= 10)].sort_values("total", ascending=False).head(6)
         out["new_friends"] = [{"name": corpus.names[c], "total": int(r.total), "since": r.since} for c, r in new.iterrows()]
 
         length = last - start
@@ -245,9 +274,9 @@ def report(corpus, start, end):
         now = d[~d["group"]].groupby("cid").size()
         scale = length / pd.Timedelta(days=365)
         out["faded"] = [{"name": corpus.names[c], "before": int(n), "now": int(now.get(c, 0))}
-                        for c, n in before.items() if n >= 100 and now.get(c, 0) < 0.2 * n * scale][:8]
+                        for c, n in before.items() if n >= 100 and now.get(c, 0) < 0.2 * n * scale][:6]
 
-    out["words"] = words(corpus, d, top)
+    out["words"] = words(corpus, d)
 
     out["by_year"] = []
     if not single:

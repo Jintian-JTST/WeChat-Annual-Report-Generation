@@ -4,6 +4,7 @@
     python wechat_analysis.py messages.db --year 2024 2025 2026 2022-2026 --tz Asia/Shanghai Europe/London
 """
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -34,14 +35,18 @@ def main():
     corpus = Corpus(load(a.input, a.tz))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    for label, start, end in a.year:
-        data = report(corpus, start, end)
-        if data is None:
-            print(f"{label}: 没有你发出的消息，跳过")
-            continue
-        path = out / f"{label}{'-匿名' if a.anonymize else ''}.html"
-        path.write_text(render(data, a.anonymize), encoding="utf-8")
-        print(f"{label}: {path.resolve()}", flush=True)
+    jobs = []
+    with ProcessPoolExecutor(min(4, len(a.year))) as pool:   # 词云较慢，多份报告并行画
+        for label, start, end in a.year:
+            data = report(corpus, start, end)
+            if data is None:
+                print(f"{label}: 没有你发出的消息，跳过")
+                continue
+            jobs.append((label, pool.submit(render, data, a.anonymize)))
+        for label, job in jobs:
+            path = out / f"{label}{'-匿名' if a.anonymize else ''}.html"
+            path.write_text(job.result(), encoding="utf-8")
+            print(f"{label}: {path.resolve()}", flush=True)
 
 
 if __name__ == "__main__":

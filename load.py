@@ -52,7 +52,7 @@ def _local_time(ts, me, zones):
     utc = pd.to_datetime(ts, unit="s", utc=True)
     local = [utc.dt.tz_convert(z).dt.tz_localize(None) for z in zones]
     if len(zones) == 1:
-        return local[0]
+        return local[0], pd.Series(False, index=ts.index)
     day = utc.dt.floor("D").dt.tz_localize(None)
     days = pd.date_range(day.min(), day.max())
     # 每个时区下，本人消息落在凌晨 3-8 点的条数；前后 7 天里哪个时区最“睡得着”就用哪个
@@ -66,7 +66,8 @@ def _local_time(ts, me, zones):
     out = local[0].copy()
     for i in range(1, len(zones)):
         out = out.where(picked != i, local[i])
-    return out
+    moved = choice.diff().fillna(0).ne(0).astype(int).rolling(17, center=True, min_periods=1).max().astype(bool)
+    return out, day.map(moved)
 
 
 def load(path, zones=("Asia/Shanghai",)):
@@ -83,7 +84,7 @@ def load(path, zones=("Asia/Shanghai",)):
 
     df["me"] = df["sender"] == ME
     df["group"] = df["chat_id"].str.endswith("@chatroom")
-    df["t"] = _local_time(df["ts"], df["me"], zones)
+    df["t"], df["tz_unsure"] = _local_time(df["ts"], df["me"], zones)
 
     # 引用回复在导出里记为 49 类、标题就是回复内容；没有网址、不像文件名的按文字处理
     link = (df["type"] == LINK) & df["text"].str.startswith(LINK_PREFIX)

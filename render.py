@@ -1,221 +1,253 @@
-"""把 analyze.report() 的结果画成一个不依赖网络的单文件 HTML（图表是内嵌 SVG）。"""
+"""把 analyze.report() 的结果写成单文件 HTML：一页一屏、深色、滚动翻页。样式在 style.css。"""
+import base64
 import html
+import platform
+import random
 from datetime import date, timedelta
+from io import BytesIO
+from pathlib import Path
 
-# 配色：蓝 / 橙两个分类色 + 蓝色单色阶（深浅表示多少）
-CSS = """
-:root{color-scheme:light;--page:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;
---s1:#257de0;--s2:#f47230;--h0:#efefef;--h1:#b6d5f8;--h2:#6aabf1;--h3:#257de0;--h4:#0f4a96}
-@media(prefers-color-scheme:dark){:root{color-scheme:dark;--page:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;
---s1:#338ced;--s2:#e76624;--h0:#262626;--h1:#0f4a96;--h2:#2370cd;--h3:#519ced;--h4:#b6d5f8}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-main{max-width:880px;margin:0 auto;padding:32px 16px 64px}
-h1{font-size:30px;margin:0}h2{font-size:18px;margin:0 0 4px}h3{font-size:14px;margin:18px 0 6px}
-section{background:var(--card);border-radius:12px;padding:20px;margin-top:16px}
-.sub{color:var(--ink2);font-size:13px;margin:0 0 12px}
-.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.tile b{display:block;font-size:28px;line-height:1.25}.tile span{color:var(--ink2);font-size:13px;display:block}
-.scroll{overflow-x:auto}svg{display:block;max-width:100%;height:auto}.wide svg{min-width:640px}
-svg text{fill:var(--ink2);font-size:10px}
-table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
-th,td{padding:6px 8px;border-bottom:1px solid var(--grid);text-align:right;white-space:nowrap}
-th{color:var(--ink2);font-weight:500}th:first-child,td:first-child{text-align:left;white-space:normal;min-width:110px}
-.chips{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:baseline}.chips small{color:var(--ink2);font-size:11px;margin-left:2px}
-.legend{display:flex;gap:16px;font-size:13px;color:var(--ink2);margin-bottom:8px}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px}
-.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:4px 24px}
-"""
+from matplotlib import colormaps
+from wordcloud import WordCloud
+
+CSS = (Path(__file__).resolve().parent / "style.css").read_text(encoding="utf-8")
+ME, OTHER, PANEL = "#00aba5", "#ff0050", "#1a1a1a"
+GREENS = [(17, 17, 17), (13, 51, 13), (0, 255, 65)]
+FONTS = {"Windows": "C:/Windows/Fonts/msyh.ttc", "Darwin": "/System/Library/Fonts/PingFang.ttc"}
+FONT = FONTS.get(platform.system(), "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc")
+WEEK = "一二三四五六日"
 
 esc = lambda s: html.escape(str(s), quote=True)
-WEEK = "一二三四五六日"
+panel = lambda body, cap="": f'<div class="panel">{f"<div class=cap>{cap}</div>" if cap else ""}{body}</div>'
 
 
 def mask(name):
-    return name[:1] + "＊＊"
+    return name if name == "我" else name[:1] + "＊＊"
 
 
-def level(v, cuts):
-    return 0 if v <= 0 else 1 + sum(v > c for c in cuts)
+# ===================== 图表 =====================
+
+def green(v, cap):
+    """按 95 分位封顶再开方：个别爆发日不会把其余日子压成全黑。"""
+    x = min(v / cap, 1) ** 0.6 * 2
+    a, b = (GREENS[0], GREENS[1]) if x < 1 else (GREENS[1], GREENS[2])
+    f = x if x < 1 else x - 1
+    return "#%02x%02x%02x" % tuple(round(p + (q - p) * f) for p, q in zip(a, b))
 
 
-def quantile_cuts(values):
-    v = sorted(x for x in values if x > 0)
-    return [v[int(len(v) * q)] for q in (0.25, 0.5, 0.8)] if v else [0, 0, 0]
-
-
-def calendar(daily, year, cuts):
-    start, step = date(year, 1, 1), 14
-    cells, months = [], []
-    for i in range((date(year + 1, 1, 1) - start).days):
-        d = start + timedelta(days=i)
-        col, row = (i + start.weekday()) // 7, d.weekday()
-        n = daily.get(d, 0)
-        cells.append(f'<rect x="{24 + col * step}" y="{16 + row * step}" width="12" height="12" rx="3" '
-                     f'fill="var(--h{level(n, cuts)})"><title>{d} · {n} 条</title></rect>')
-        if d.day == 1:
-            months.append(f'<text x="{24 + col * step}" y="11">{d.month}月</text>')
-    rows = "".join(f'<text x="0" y="{26 + r * step}">周{WEEK[r]}</text>' for r in (0, 3, 6))
-    return f'<svg viewBox="0 0 {24 + 54 * step} {16 + 7 * step}" width="{24 + 54 * step}">{"".join(months)}{rows}{"".join(cells)}</svg>'
-
-
-def hour_grid(grid):
-    cuts = quantile_cuts(v for row in grid for v in row)
-    out = [f'<text x="{32 + h * 26}" y="11">{h}时</text>' for h in range(0, 24, 3)]
-    for r, row in enumerate(grid):
-        out.append(f'<text x="0" y="{29 + r * 22}">周{WEEK[r]}</text>')
-        out += [f'<rect x="{32 + h * 26}" y="{16 + r * 22}" width="24" height="20" rx="4" fill="var(--h{level(v, cuts)})">'
-                f'<title>周{WEEK[r]} {h}:00 · {v} 条</title></rect>' for h, v in enumerate(row)]
-    return f'<svg viewBox="0 0 656 172" width="656">{"".join(out)}</svg>'
-
-
-def monthly_bars(months, series):
-    names = list(series)
-    totals = [sum(series[n][i] for n in names) for i in range(len(months))]
-    peak = max(totals) or 1
-    W, H, left = 820, 180, 44
-    slot = (W - left) / len(months)
-    bw = max(2, min(28, slot - 3))
+def heatmap(daily, years, cap_text):
+    many = len(years) > 1
+    if many:
+        years = [y for y in years if any(d.year == y for d in daily)]
+    values = sorted(v for v in daily.values() if v)
+    cap = max(values[int(len(values) * 0.95)] if values else 1, 5)
     out = []
-    for frac in (0.5, 1):
-        y = H - H * frac + 8
-        out.append(f'<line x1="{left}" x2="{W}" y1="{y}" y2="{y}" stroke="var(--grid)"/>'
-                   f'<text x="0" y="{y + 3}">{int(peak * frac):,}</text>')
-    for i, m in enumerate(months):
-        x, y = left + i * slot, H + 8
-        for k, n in enumerate(names):
-            h = series[n][i] / peak * H
-            y -= h
-            if h > 0.5:
-                out.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bw:.1f}" height="{max(h - 1, 0.5):.1f}" rx="2" '
-                           f'fill="var(--s{k + 1})"><title>{m} {n} {series[n][i]:,} 条</title></rect>')
-        if m.endswith("-01") or (len(months) <= 14):
-            out.append(f'<text x="{x:.1f}" y="{H + 22}">{m if m.endswith("-01") else str(int(m[5:])) + "月"}</text>')
-    legend = "".join(f'<span><i style="background:var(--s{k + 1})"></i>{n}</span>' for k, n in enumerate(names))
-    return f'<div class="legend">{legend}</div><div class="scroll wide"><svg viewBox="0 0 {W} {H + 28}" width="{W}">{"".join(out)}</svg></div>'
+    # 多年时压扁格子，让所有年份放进一屏
+    shape = f' preserveAspectRatio="none" style="height:clamp(42px,calc((100dvh - 250px)/{len(years)} - 62px),110px)"' if many else ""
+    for year in years:
+        first = date(year, 1, 1)
+        cols = ((date(year, 12, 31) - first).days + first.weekday()) // 7 + 1
+        cells, months = [], []
+        for i in range((date(year + 1, 1, 1) - first).days):
+            d = first + timedelta(days=i)
+            x, y, n = (i + first.weekday()) // 7, d.weekday(), daily.get(d, 0)
+            cells.append(f'<rect x="{x + .04}" y="{y + .04}" width=".92" height=".92" fill="{green(n, cap)}"><title>{d} · {n:,} 条</title></rect>')
+            if d.day == 1:
+                months.append(f'<span style="left:{x / cols:.1%}">{d.month}月</span>')
+        days = "".join(f"<span>{'周' + WEEK[k] if k in (0, 3, 6) else ''}</span>" for k in range(7))
+        out.append(panel(f'<div class="heat"><div class="days">{days}</div><svg viewBox="0 0 {cols} 7"{shape}>{"".join(cells)}</svg>'
+                         f'<div class="months">{"".join(months)}</div></div>', str(year) if many else cap_text))
+    return "".join(out)
 
 
-def spark(values):
-    if len(values) < 2:
+def area(values, ticks, cap_text, tips):
+    peak, n = max(max(values), 1), len(values)
+    if n < 2:
+        values, tips, n = values * 2, tips * 2, 2
+    pts = " ".join(f"{i / (n - 1) * 1000:.1f},{200 - v / peak * 190:.1f}" for i, v in enumerate(values))
+    hits = "".join(f'<rect x="{(i - .5) / (n - 1) * 1000:.1f}" width="{1000 / (n - 1):.1f}" height="200" fill="transparent"><title>{t}</title></rect>'
+                   for i, t in enumerate(tips))
+    return panel(f'<div class="area"><svg viewBox="0 0 1000 200" preserveAspectRatio="none" style="height:min(200px,26vh)">'
+                 f'<polygon points="0,200 {pts} 1000,200" fill="{ME}" opacity=".2"/>'
+                 f'<polyline points="{pts}" fill="none" stroke="{ME}" stroke-width="2" vector-effect="non-scaling-stroke"/>{hits}</svg>'
+                 f'<div class="ticks">{"".join(f"<span>{t}</span>" for t in ticks)}</div></div>', cap_text)
+
+
+def hourly(values):
+    return area(values, ["0点", "6点", "12点", "18点", "23点"], "24小时活跃分布", [f"{h}点 · {v:,} 条" for h, v in enumerate(values)])
+
+
+def donut(mine, theirs, title):
+    total = mine + theirs or 1
+    c, p = 2 * 3.14159265 * 70, mine / total
+    # 和原图一致：从正上方起，“我”逆时针在左，“对方”在右
+    return (f'<svg viewBox="0 0 240 220"><text x="120" y="16" text-anchor="middle" fill="#888" font-size="12">{title}</text>'
+            f'<g transform="translate(120 120) rotate(-90)" fill="none" stroke-width="24"><circle r="70" stroke="{OTHER}"/>'
+            f'<circle r="70" stroke="{ME}" stroke-dasharray="{c * p:.2f} {c:.2f}" transform="scale(1 -1)"/></g>'
+            f'<text x="120" y="125" text-anchor="middle" fill="#fff" font-size="15" font-weight="bold">{mine + theirs:,}</text>'
+            f'<text x="30" y="212" text-anchor="middle" fill="{ME}" font-size="12">我 {p:.1%}</text>'
+            f'<text x="205" y="212" text-anchor="middle" fill="{OTHER}" font-size="12">对方 {1 - p:.1%}</text></svg>')
+
+
+def bars(items, name=esc, two_color=False):
+    peak = max((v for _, v in items), default=1)
+    return '<div class="bars">' + "".join(
+        f'<div class="n" title="{name(k)}">{name(k)}</div><div class="b"><i{" class=other" if two_color and k != "我" else ""} '
+        f'style="width:{v / peak * 82:.1f}%"></i>{v:,}</div>' for k, v in items) + "</div>"
+
+
+def cloud(freq):
+    """词云，配色和底色与原版一致。"""
+    if not freq:
         return ""
-    peak = max(values) or 1
-    pts = " ".join(f"{i * 90 / (len(values) - 1):.1f},{20 - v / peak * 18:.1f}" for i, v in enumerate(values))
-    return (f'<svg width="92" height="22" viewBox="-1 0 92 22"><polyline points="{pts}" fill="none" '
-            f'stroke="var(--s1)" stroke-width="1.5" stroke-linejoin="round"/></svg>')
+    rng = random.Random(1)
+    wc = WordCloud(font_path=FONT, width=900, height=350, scale=1.5, background_color=PANEL, colormap=colormaps["summer"],
+                   max_words=50, random_state=rng).generate_from_frequencies(dict(freq))
+    buf = BytesIO()
+    wc.to_image().quantize(64).save(buf, "PNG", optimize=True)
+    return f'<img alt="词云" src="data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}">'
 
 
-def table(head, rows):
-    h = "".join(f"<th>{c}</th>" for c in head)
-    b = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
-    return f'<div class="scroll"><table><tr>{h}</tr>{b}</table></div>'
+# ===================== 页面 =====================
+
+def page(body, extra="", arrow=True):
+    return f'<section class="section {extra}">{body}{"<div class=arrow>﹀</div>" if arrow else ""}</section>'
 
 
-def chips(items):
-    if not items:
-        return '<p class="sub">样本不够</p>'
-    top = max(c for _, c in items)
-    return '<div class="chips">' + "".join(
-        f'<span style="font-size:{13 + 15 * (c / top) ** 0.5:.0f}px">{esc(w)}<small>{c}</small></span>' for w, c in items) + "</div>"
+def stat(color, label, value, desc, unit="", name=False):
+    return page(f'<div class="floating-stat {color} anim-scale"><div class="stat-label">{label}</div>'
+                f'<div class="stat-val{" name" if name else ""}">{value}{f"<span class=unit>{unit}</span>" if unit else ""}</div>'
+                f'<div class="stat-desc">{desc}</div></div>')
 
 
-def minutes(seconds):
-    if seconds is None:
-        return "–"
-    return f"{seconds:.0f} 秒" if seconds < 90 else f"{seconds / 60:.0f} 分钟"
+def chart(title, body):
+    return page(f'<div class="page-title anim-fade">{title}</div><div class="chart-box anim-scale" style="transition-delay:0.1s">{body}</div>')
 
 
-def tile(label, value, note=""):
-    return f'<div class="tile"><span>{label}</span><b>{value}</b><span>{note}</span></div>'
+def split(title, left, right):
+    return page(f'<div class="page-title anim-fade" style="margin-bottom:60px">{title}</div><div class="text-split-container">'
+                f'<div class="text-col right anim-fade">{left}</div><div class="divider-line anim-scale"></div>'
+                f'<div class="text-col anim-fade" style="transition-delay:0.1s">{right}</div></div>')
 
 
-def section(title, sub, body):
-    return f'<section><h2>{title}</h2><p class="sub">{sub}</p>{body}</section>'
+def seconds(s):
+    return "–" if s is None else f"{s:.0f} 秒" if s < 90 else f"{s / 60:.0f} 分钟" if s < 5400 else f"{s / 3600:.0f} 小时"
+
+
+def card(i, r, years, name, hide_words):
+    if "members" in r:
+        facts = [("我的发言", f'{r["mine"]:,}'), ("我占比", f'{r["mine"] / r["total"]:.0%}'), ("话痨排名", f'{r["rank"]} / {r["speakers"]}')]
+        members = f'<div class="viz-row-full"><div class="viz-label">🏆 群内话痨排行榜 (Top 10)</div>{panel(bars(r["members"], name, True))}</div>'
+    else:
+        start = "–" if r["i_start"] is None else f'{r["i_start"]:.0%}'
+        facts = [("聊了", f'{r["days"]} 天'), ("最长连续", f'{r["streak"]} 天'), ("我先开口", start),
+                 ("我回得", seconds(r["my_reply"])), ("TA 回得", seconds(r["their_reply"]))]
+        members = ""
+    words = "" if hide_words else cloud(r["words"])
+    hour = f'<div class="viz-half"><div class="viz-label">24小时作息</div>{hourly(r["hourly"])}</div>'
+    last = f'<div class="viz-half"><div class="viz-label">专属关键词</div>{words}</div>' if words else ""
+    return f'''<div class="detail-card">
+        <div class="d-header"><span class="d-rank">#{i}</span><span class="d-name">{name(r["name"])}</span><span class="d-count">{r["total"]:,} 条</span></div>
+        <div class="facts">{"".join(f"<div><b>{v}</b>{k}</div>" for k, v in facts)}</div>
+        <div class="viz-row-full"><div class="viz-label">收发对比</div>{panel(f'<div class="donuts">{donut(r["mine"], r["total"] - r["mine"], "消息条数")}{donut(r["my_chars"], r["their_chars"], "总字符数")}</div>')}</div>
+        {members}
+        <div class="viz-row-full"><div class="viz-label">全年活跃热力图</div>{heatmap(r["daily"], years, "活跃热力图")}</div>
+        <div class="viz-row-split">{hour}{last}</div></div>'''
 
 
 def render(r, anonymize=False):
     name = (lambda s: esc(mask(s))) if anonymize else esc
-    o, p, mo = r["overview"], r["previous"], r["moments"]
-    years = r["years"]
-    title = str(years[0]) if len(years) == 1 else f"{years[0]}–{years[-1]}"
+    o, prev, mo, w, years = r["overview"], r["previous"], r["moments"], r["words"], r["years"]
+    many = len(years) > 1
+    span = max((r["last"].normalize() - r["first"].normalize()).days + 1, 1)
+    heading = f"{years[0]} - {years[-1]}<br>微信数据报告" if many else f"{years[0]}<br>微信年度报告"
+    title = heading.replace("<br>", " ")
+    word = "" if many else "年度"
 
     def vs(key):
-        if not p or not p[key]:
+        if not prev or not prev[key]:
             return ""
-        change = (o[key] - p[key]) / p[key]
-        return f"比去年同期 {'+' if change >= 0 else '−'}{abs(change):.0%}"
+        c = o[key] / prev[key] - 1
+        return f'，比去年同期<span class="{"up" if c >= 0 else "down"}"> {"多" if c >= 0 else "少"} {abs(c):.0%}</span>'
 
-    parts = [f'<h1>{title} 微信年度报告</h1><p class="sub">{r["first"]:%Y.%m.%d} – {r["last"]:%Y.%m.%d}</p>']
-    parts.append(section("你自己做了什么", "只算你发出的消息；收到的单独列出，避免被群消息淹没。", '<div class="tiles">' + "".join([
-        tile("发出消息", f'{o["sent"]:,}', vs("sent")),
-        tile("打了多少字", f'{o["chars"]:,}', vs("chars")),
-        tile("说话的天数", f'{o["active_days"]:,}', f'最长连续 {o["streak"]} 天'),
-        tile("开口过的会话", f'{o["chats"]:,}', vs("chats")),
-        tile("收到的私聊", f'{o["recv_private"]:,}', vs("recv_private")),
-        tile("群里别人发的", f'{o["recv_group"]:,}', vs("recv_group")),
-    ]) + "</div>"))
-
-    cuts = quantile_cuts(r["daily"].values())
-    cal = "".join((f"<h3>{y}</h3>" if len(years) > 1 else "") + f'<div class="scroll wide">{calendar(r["daily"], y, cuts)}</div>' for y in years)
-    parts.append(section("每一天", "颜色越突出，当天你发得越多。悬停看具体条数。", cal))
-    parts.append(section("什么时候在说话", "按星期和小时统计你发出的消息（当地时间）。", f'<div class="scroll wide">{hour_grid(r["grid"])}</div>'))
-    parts.append(section("逐月", "你发到哪里。", monthly_bars(r["months"], r["monthly"])))
-
-    latest = mo["latest"]
-    moments = [tile("话最多的一天", f'{mo["busiest_day"]:%m-%d}', f'{mo["busiest_day"]:%Y} 年，{mo["busiest_count"]:,} 条'),
-               tile("过了零点还在聊", f'{mo["nights"]} 天', "0–5 点发过消息的天数")]
-    if latest:
-        moments.append(tile("睡得最晚的一次", f'{latest["t"]:%H:%M}', f'{latest["t"]:%Y-%m-%d} · 最后一条发给 {name(latest["name"])}'))
-    nf = r["night_friend"]
-    if nf and nf["night"]:
-        moments.append(tile("深夜聊得最多", name(nf["name"]), f'0–5 点共 {nf["night"]:,} 条'))
-    moments += [tile(f"发出的{k}", f"{v:,}") for k, v in mo["kinds"].items() if v]
-    parts.append(section("一些时刻", "", '<div class="tiles">' + "".join(moments) + "</div>"))
-
-    pct = lambda x: "–" if x is None else f"{x:.0%}"
-    parts.append(section("走得最近的人", "按聊天天数排序。“我开场”是沉默 6 小时后由你先开口的比例；回复时间取中位数。", table(
-        ["对象", "天数", "最长连续", "消息", "我占比", "我开场", "我回得", "对方回得", "走势"],
-        [[name(x["name"]), x["days"], x["streak"], f'{x["total"]:,}', pct(x["mine"] / x["total"]), pct(x["i_start"]),
-          minutes(x["my_reply"]), minutes(x["their_reply"]), spark(x["monthly"])] for x in r["people"]])))
-
-    change = ""
-    if r["new_friends"]:
-        change += "<div><h3>新认识的</h3>" + table(["对象", "开始于", "消息"],
-            [[name(x["name"]), f'{x["since"]:%m-%d}', f'{x["total"]:,}'] for x in r["new_friends"]]) + "</div>"
-    if r["faded"]:
-        change += "<div><h3>聊得少了的</h3>" + table(["对象", "去年", "今年"],
-            [[name(x["name"]), f'{x["before"]:,}', f'{x["now"]:,}'] for x in r["faded"]]) + "</div>"
-    if change:
-        parts.append(section("来来往往", "新认识：第一条消息在今年。聊得少了：去年前 15 位里今年不到原来两成的。", f'<div class="cols">{change}</div>'))
-
-    parts.append(section("你在哪些群里说话", "按你的发言数排序。", table(
-        ["群", "我发了", "全群", "我占比", "发言排名", "群热度走势"],
-        [[name(x["name"]), f'{x["mine"]:,}', f'{x["total"]:,}', pct(x["mine"] / x["total"]),
-          f'{x["rank"]} / {x["speakers"]}', spark(x["monthly"])] for x in r["groups"]])))
-
-    if r["by_year"]:
-        parts.append(section("一年又一年", "", table(
-            ["年份", "发出", "字数", "说话天数", "收到私聊", "群里别人发的", "当年聊得最多"],
-            [[y["year"], f'{y["sent"]:,}', f'{y["chars"]:,}', y["active_days"], f'{y["recv_private"]:,}', f'{y["recv_group"]:,}',
-              "<br>".join(name(n) for n in y["friends"][:3])] for y in r["by_year"]])))
-
-    w = r["words"]
+    P = [page(f'<div class="intro-title anim-scale">{heading}</div><div class="stat-desc anim-fade" style="transition-delay:0.2s">'
+              f'{r["first"]:%Y.%m.%d} - {r["last"]:%Y.%m.%d}</div>')]
+    P.append(stat("c-blue", f"{word}总消息", f'{o["total"]:,}', f'无论废话还是情话，都是回忆<br>其中 <b>{o["sent"]:,}</b> 条是你说的{vs("sent")}', "条"))
+    P.append(stat("c-green", "平均每天发送", f'{o["sent"] / span:,.0f}', f'这就是你生活的节奏<br>最长连续 <b>{o["streak"]}</b> 天没有断过', "条"))
+    P.append(split("文字产出量",
+        f'<div class="col-label">📤 我发送的</div><div class="col-num" style="color:var(--accent-purple)">{o["chars"]:,}<span class="unit">字</span></div>'
+        f'<div class="col-desc">相当于写了<br><span class="col-highlight">{o["chars"] / 253000:.1f}</span> 本《围城》</div>',
+        f'<div class="col-label">📥 我接收的</div><div class="col-num" style="color:var(--accent-blue)">{o["recv_chars"]:,}<span class="unit">字</span></div>'
+        f'<div class="col-desc">相当于读了<br><span class="col-highlight">{o["recv_chars"] / 200000:.1f}</span> 本《三体》</div>'))
+    b = mo["busiest_day"]
+    P.append(page(f'<div class="floating-stat c-fire anim-scale"><div class="stat-label">🔥 消息最爆炸的一天</div>'
+                  f'<div class="stat-val" style="font-size:7rem">{mo["busiest_count"]:,}<span class="unit">条</span></div>'
+                  f'<div class="stat-label" style="font-size:1.5rem;margin-top:0">{f"{b.year}年" if many else ""}{b.month}月{b.day}日</div>'
+                  f'<div class="stat-desc" style="margin-top:20px">这一天，你的手指一定很累吧</div></div>'))
+    if mo["latest"]:
+        t = mo["latest"]["t"]
+        P.append(stat("c-purple", "🌙 睡得最晚的一次", f"{t:%H:%M}",
+                      f'{f"{t.year}年" if many else ""}{t.month}月{t.day}日，最后一条发给了 <b>{name(mo["latest"]["name"])}</b><br>有 <b>{mo["nights"]}</b> 天，过了零点你还在聊'))
+    if r["people"]:
+        top = r["people"][0]
+        P.append(stat("c-gold", f"❤️ {word}最亲密", name(top["name"]),
+                      f'你们一共互动了 <b>{top["total"]:,}</b> 条消息<br>聊了 <b>{top["days"]}</b> 天，最长连续 <b>{top["streak"]}</b> 天', name=True))
+    P.append(chart("全年活跃热力图", heatmap(r["daily"], years, "年度活跃热力图")))
+    ms = r["months"]
+    trend = [a + c for a, c in zip(*r["monthly"].values())]
+    step = max(1, len(ms) // 8)
+    P.append(chart("你的发言趋势", area(trend, [f"{int(m[5:])}月" if not many else m for m in ms[::step]], "每月发送", [f"{m} · {v:,} 条" for m, v in zip(ms, trend)])))
+    P.append(chart("你的作息规律", hourly(r["mine"]["hourly"])))
     if not anonymize:
-        body = ""
-        if w["distinctive"]:
-            body += "<h3>这段时间特别爱说的</h3>" + chips(w["distinctive"])
-        body += "<h3>说得最多的</h3>" + chips(w["top"])
-        parts.append(section("你的词", "数字是出现过该词的消息条数。“特别爱说”指相对其他年份明显更常用。", body))
-        cols = ""
-        if w["phrases"]:
-            cols += "<div><h3>口头禅（整条消息）</h3>" + table(["内容", "次数"], [[esc(a), b] for a, b in w["phrases"]]) + "</div>"
-        if w["emoji"]:
-            cols += "<div><h3>常用表情</h3>" + table(["表情", "次数"], [[esc(a), b] for a, b in w["emoji"]]) + "</div>"
-        if cols:
-            parts.append(section("说话习惯", "", f'<div class="cols">{cols}</div>'))
-        if w["per_person"]:
-            parts.append(section("和每个人的专属词", "你对这个人说、却很少对别人说的词。",
-                "".join(f'<h3>{esc(x["name"])}</h3>' + chips(x["words"]) for x in w["per_person"])))
-
-    parts.append('<p class="sub">全部在本机计算。系统提示、公众号和文件传输助手不计入。引用回复按文字计算（导出数据里用“无网址、非文件的链接消息”识别）。</p>')
-    return (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{title} 微信年度报告</title><style>{CSS}</style></head><body><main>{"".join(parts)}</main></body></html>')
+        P.append(chart(f"你的{word}关键词", cloud(w["top"])))
+        if len(w["distinctive"]) >= 10:
+            P.append(chart(f"{years[0]} 年才爱说的词", cloud(w["distinctive"])))
+        if w["phrases"] and w["emoji"]:
+            P.append(chart("你的口头禅", f'<div class="two">{panel(bars(w["phrases"][:10]), "整条消息 Top 10")}{panel(bars(w["emoji"][:10]), "表情 Top 10")}</div>'))
+    if r["people"]:
+        P.append(chart("Top 10 好友排行", panel(bars([(x["name"], x["total"]) for x in r["people"]], name), "好友 Top 10")))
+    if r["groups"]:
+        P.append(chart("Top 10 群聊排行", panel(bars([(x["name"], x["total"]) for x in r["groups"]], name), "群聊 Top 10")))
+    if r["new_friends"] and r["faded"]:
+        P.append(split("来来往往",
+            '<div class="col-label" style="color:var(--accent-green)">🌱 今年认识的</div><div class="list">'
+            + "<br>".join(f'<small>{x["total"]:,} 条</small>{name(x["name"])}' for x in r["new_friends"]) + "</div>",
+            '<div class="col-label" style="color:var(--accent-red)">🍂 聊得少了的</div><div class="list">'
+            + "<br>".join(f'{name(x["name"])}<small>{x["before"]:,} → {x["now"]:,}</small>' for x in r["faded"]) + "</div>"))
+    if r["by_year"]:
+        rows = "".join(f'<tr><td>{y["year"]}</td><td>{y["total"]:,}</td><td>{y["sent"]:,}</td><td class="opt">{y["chars"]:,}</td>'
+                       f'<td class="opt">{y["active_days"]}</td><td class="who">{name(y["friends"][0]) if y["friends"] else "–"}</td></tr>' for y in r["by_year"])
+        P.append(chart("一年又一年", panel('<table class="years"><tr><th></th><th>总消息</th><th>我发的</th><th class="opt">我打的字</th>'
+                                          f'<th class="opt">说话天数</th><th>最亲密</th></tr>{rows}</table>')))
+    cards = lambda rows: "".join(card(i, x, years, name, anonymize) for i, x in enumerate(rows, 1)) or "<p style='text-align:center;color:#666'>无数据</p>"
+    P.append(page(f'''<div style="text-align:center;margin-bottom:40px"><div class="page-title anim-fade">📋 深度分析报告</div>
+        <div class="stat-desc anim-fade">向下滚动查看所有人详情</div></div><div class="anim-fade" style="transition-delay:0.2s">
+        <h3 style="text-align:center;color:var(--accent-blue)">👤 好友详情</h3>{cards(r["people"])}
+        <h3 style="text-align:center;color:var(--accent-green);margin-top:80px">👥 群聊详情</h3>{cards(r["groups"])}</div>''', "scrollable", arrow=False))
+    P.append(page('''<div class="intro-title" style="font-size:3rem">关于本项目</div>
+        <div class="floating-stat" style="margin-top:30px"><div class="stat-label" style="font-size:1.2rem;color:#888">作者</div>
+        <div class="stat-val" style="font-size:2.5rem;margin:10px 0">JTST</div>
+        <div class="stat-label" style="font-size:1.2rem;color:#888;margin-top:20px">开发时间</div>
+        <div class="stat-val" style="font-size:2.5rem;margin:10px 0">3 天</div></div>
+        <div style="text-align:center;margin-top:30px"><a href="https://github.com/Jintian-JTST/WeChat-Annual-Report-Generation" target="_blank" class="github-btn">🔗 Jintian-JTST / WeChat-Annual-Report-Generation</a></div>
+        <div class="disclaimer-box" style="margin:30px auto"><div style="font-weight:bold;margin-bottom:10px;color:#666">免责声明</div>
+        <p style="color:#ff0000">本项目为开源工具，仅供个人娱乐与数据回顾使用。<br>所有数据分析均在本地设备运行，不涉及任何云端上传。</p></div>''', arrow=False))
+    return f'''<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{title}</title><style>{CSS}</style></head><body><div class="snap-container" tabindex="0">{"".join(P)}</div>
+<script>
+const box = document.querySelector('.snap-container'), pages = [...document.querySelectorAll('.section')];
+const seen = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && e.target.classList.add('active')), {{threshold: 0.5}});
+pages.forEach(p => seen.observe(p));
+// 方向键 / 空格翻页；详情页里保留正常滚动
+addEventListener('keydown', e => {{
+  const step = {{ArrowDown: 1, PageDown: 1, ' ': 1, ArrowUp: -1, PageUp: -1}}[e.key];
+  if (!step) return;
+  const i = Math.round(box.scrollTop / innerHeight), p = pages[i];
+  if (p.classList.contains('scrollable')) {{
+    const end = step > 0 ? p.scrollTop + p.clientHeight >= p.scrollHeight - 2 : p.scrollTop <= 0;
+    if (!end) {{ e.preventDefault(); p.scrollBy({{top: step * (e.key.startsWith('Arrow') ? 120 : innerHeight * .85), behavior: 'smooth'}}); return; }}
+  }}
+  e.preventDefault(); pages[i + step]?.scrollIntoView({{behavior: 'smooth'}});
+}});
+</script></body></html>'''
