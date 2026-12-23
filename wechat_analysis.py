@@ -1,7 +1,7 @@
 """微信年度报告生成器。
 
     python wechat_analysis.py messages.db --year 2026
-    python wechat_analysis.py messages.db --year 2024 2025 2026 2022-2026 --tz Asia/Shanghai Europe/London
+    python wechat_analysis.py messages.db --year 2024 2025 2026 2022-2026 --tz Asia/Shanghai America/New_York
 """
 import argparse
 from concurrent.futures import ProcessPoolExecutor
